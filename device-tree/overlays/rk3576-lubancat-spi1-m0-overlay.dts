@@ -1,0 +1,61 @@
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+
+/ {
+	fragment@0 {
+		target-path = "/";
+
+		__overlay__ {
+			can0_osc: can0-osc {
+				compatible = "fixed-clock";
+				#clock-cells = <0>;
+				clock-frequency = <20000000>;
+			};
+		};
+	};
+
+	fragment@1 {
+		target = <&spi1>;
+
+		__overlay__ {
+			status = "okay";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			pinctrl-names = "default";
+			pinctrl-0 = <&spi1m0_csn0 &spi1m0_pins>;
+			num-cs = <1>;
+
+			can0: can@0 {
+				compatible = "microchip,mcp2518fd";
+				reg = <0>;
+				clocks = <&can0_osc>;
+				spi-max-frequency = <10000000>;
+
+				interrupt-parent = <&gpio4>;
+				interrupts = <RK_PA0 IRQ_TYPE_LEVEL_LOW>;
+
+				pinctrl-names = "default";
+				pinctrl-0 = <&mcp2518fd_int>;
+
+				status = "okay";
+			};
+		};
+	};
+
+	fragment@2 {
+		target = <&pinctrl>;
+
+		__overlay__ {
+			mcp2518fd {
+				mcp2518fd_int: mcp2518fd-int {
+					rockchip,pins = <4 RK_PA0 RK_FUNC_GPIO &pcfg_pull_up>;
+				};
+			};
+		};
+	};
+};

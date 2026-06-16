@@ -1,0 +1,17 @@
+*.a
+*.cmd
+*.dtbo
+*.ko
+*.log
+*.mod
+*.mod.c
+*.o
+*.order
+Module.symvers
+modules.order
+
+can-test/can-test
+
+.cache/
+.clangd/
+.vscode/

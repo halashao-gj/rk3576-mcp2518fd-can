@@ -1,0 +1,162 @@
+diff --git a/drivers/net/can/spi/mcp251xfd/mcp251xfd-core.c b/drivers/net/can/spi/mcp251xfd/mcp251xfd-core.c
+index 1665f78ab..6cb70207c 100644
+--- a/drivers/net/can/spi/mcp251xfd/mcp251xfd-core.c
++++ b/drivers/net/can/spi/mcp251xfd/mcp251xfd-core.c
+@@ -969,6 +969,7 @@ static int mcp251xfd_handle_ivmif(struct mcp251xfd_priv *priv)
+ 		return err;
+ 
+ 	priv->can.can_stats.bus_error++;
++	atomic64_inc(&priv->drv_stats.bus_error_count);
+ 
+ 	skb = alloc_can_err_skb(priv->ndev, &cf);
+ 	if (cf)
+@@ -1434,6 +1435,8 @@ static irqreturn_t mcp251xfd_irq(int irq, void *dev_id)
+ 	irqreturn_t handled = IRQ_NONE;
+ 	int err;
+ 
++	atomic64_inc(&priv->drv_stats.irq_count);
++
+ 	if (priv->rx_int)
+ 		do {
+ 			int rx_pending;
+diff --git a/drivers/net/can/spi/mcp251xfd/mcp251xfd-ethtool.c b/drivers/net/can/spi/mcp251xfd/mcp251xfd-ethtool.c
+index 57eeb066a..94b009c92 100644
+--- a/drivers/net/can/spi/mcp251xfd/mcp251xfd-ethtool.c
++++ b/drivers/net/can/spi/mcp251xfd/mcp251xfd-ethtool.c
+@@ -11,6 +11,48 @@
+ #include "mcp251xfd.h"
+ #include "mcp251xfd-ram.h"
+ 
++static const char mcp251xfd_ethtool_stats[][ETH_GSTRING_LEN] = {
++	"mcp251xfd_irq_count",
++	"mcp251xfd_rx_count",
++	"mcp251xfd_tx_count",
++	"mcp251xfd_rx_drop_count",
++	"mcp251xfd_bus_error_count",
++};
++
++static void
++mcp251xfd_get_strings(struct net_device *ndev, u32 stringset, u8 *data)
++{
++	switch (stringset) {
++	case ETH_SS_STATS:
++		memcpy(data, mcp251xfd_ethtool_stats,
++		       sizeof(mcp251xfd_ethtool_stats));
++		break;
++	}
++}
++
++static int mcp251xfd_get_sset_count(struct net_device *ndev, int sset)
++{
++	switch (sset) {
++	case ETH_SS_STATS:
++		return ARRAY_SIZE(mcp251xfd_ethtool_stats);
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++static void
++mcp251xfd_get_ethtool_stats(struct net_device *ndev,
++			    struct ethtool_stats *stats, u64 *data)
++{
++	const struct mcp251xfd_priv *priv = netdev_priv(ndev);
++
++	data[0] = atomic64_read(&priv->drv_stats.irq_count);
++	data[1] = atomic64_read(&priv->drv_stats.rx_count);
++	data[2] = atomic64_read(&priv->drv_stats.tx_count);
++	data[3] = atomic64_read(&priv->drv_stats.rx_drop_count);
++	data[4] = atomic64_read(&priv->drv_stats.bus_error_count);
++}
++
+ static void
+ mcp251xfd_ring_get_ringparam(struct net_device *ndev,
+ 			     struct ethtool_ringparam *ring,
+@@ -125,6 +167,9 @@ static const struct ethtool_ops mcp251xfd_ethtool_ops = {
+ 	.set_ringparam = mcp251xfd_ring_set_ringparam,
+ 	.get_coalesce = mcp251xfd_ring_get_coalesce,
+ 	.set_coalesce = mcp251xfd_ring_set_coalesce,
++	.get_strings = mcp251xfd_get_strings,
++	.get_sset_count = mcp251xfd_get_sset_count,
++	.get_ethtool_stats = mcp251xfd_get_ethtool_stats,
+ 	.get_ts_info = can_ethtool_op_get_ts_info_hwts,
+ };
+ 
+diff --git a/drivers/net/can/spi/mcp251xfd/mcp251xfd-rx.c b/drivers/net/can/spi/mcp251xfd/mcp251xfd-rx.c
+index ced8d9c81..fb8cacb92 100644
+--- a/drivers/net/can/spi/mcp251xfd/mcp251xfd-rx.c
++++ b/drivers/net/can/spi/mcp251xfd/mcp251xfd-rx.c
+@@ -169,13 +169,18 @@ mcp251xfd_handle_rxif_one(struct mcp251xfd_priv *priv,
+ 
+ 	if (!skb) {
+ 		stats->rx_dropped++;
++		atomic64_inc(&priv->drv_stats.rx_drop_count);
+ 		return 0;
+ 	}
+ 
+ 	mcp251xfd_hw_rx_obj_to_skb(priv, hw_rx_obj, skb);
+ 	err = can_rx_offload_queue_timestamp(&priv->offload, skb, hw_rx_obj->ts);
+-	if (err)
++	if (err) {
+ 		stats->rx_fifo_errors++;
++		atomic64_inc(&priv->drv_stats.rx_drop_count);
++	} else {
++		atomic64_inc(&priv->drv_stats.rx_count);
++	}
+ 
+ 	return 0;
+ }
+diff --git a/drivers/net/can/spi/mcp251xfd/mcp251xfd-tef.c b/drivers/net/can/spi/mcp251xfd/mcp251xfd-tef.c
+index 237617b0c..a10365be6 100644
+--- a/drivers/net/can/spi/mcp251xfd/mcp251xfd-tef.c
++++ b/drivers/net/can/spi/mcp251xfd/mcp251xfd-tef.c
+@@ -115,6 +115,7 @@ mcp251xfd_handle_tefif_one(struct mcp251xfd_priv *priv,
+ 					    tef_tail, hw_tef_obj->ts,
+ 					    frame_len_ptr);
+ 	stats->tx_packets++;
++	atomic64_inc(&priv->drv_stats.tx_count);
+ 	priv->tef->tail++;
+ 
+ 	return 0;
+diff --git a/drivers/net/can/spi/mcp251xfd/mcp251xfd.h b/drivers/net/can/spi/mcp251xfd/mcp251xfd.h
+index b98ded709..8a2128b9a 100644
+--- a/drivers/net/can/spi/mcp251xfd/mcp251xfd.h
++++ b/drivers/net/can/spi/mcp251xfd/mcp251xfd.h
+@@ -10,6 +10,7 @@
+ #ifndef _MCP251XFD_H
+ #define _MCP251XFD_H
+ 
++#include <linux/atomic.h>
+ #include <linux/bitfield.h>
+ #include <linux/can/core.h>
+ #include <linux/can/dev.h>
+@@ -596,6 +597,21 @@ struct mcp251xfd_devtype_data {
+ 	u32 quirks;
+ };
+ 
++/*
++ * Driver-private counters exported through ethtool -S.
++ *
++ * These counters are intentionally focused on board bring-up and field
++ * diagnostics: they help distinguish interrupt, RX, TX completion, drop, and
++ * CAN bus error problems without adding noisy per-frame kernel logs.
++ */
++struct mcp251xfd_drv_stats {
++	atomic64_t irq_count;
++	atomic64_t rx_count;
++	atomic64_t tx_count;
++	atomic64_t rx_drop_count;
++	atomic64_t bus_error_count;
++};
++
+ enum mcp251xfd_flags {
+ 	MCP251XFD_FLAGS_DOWN,
+ 	MCP251XFD_FLAGS_FD_MODE,
+@@ -659,6 +675,7 @@ struct mcp251xfd_priv {
+ 
+ 	struct mcp251xfd_devtype_data devtype_data;
+ 	struct can_berr_counter bec;
++	struct mcp251xfd_drv_stats drv_stats;
+ };
+ 
+ #define MCP251XFD_IS(_model) \
